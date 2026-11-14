@@ -14,7 +14,7 @@ immediately and the lock screen can create several new attempts per second.
 
 The installer supports the 1.5 and 1.7 plugin layouts, applies nothing while
 the session is locked, and fails without changing the file if a future plugin
-version no longer matches either reviewed patch. the main machine applies the same
+version no longer matches either reviewed patch. The main machine applies the same
 patch to the MacBook's staged plugin copy so its periodic sync is idempotent.
 
 The underlying failures are tracked upstream:

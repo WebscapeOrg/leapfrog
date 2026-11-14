@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# A Leapfrog commit on the main machine copies the checkout to the MacBook through the
-# machine repo's existing ship-sync service. Everywhere else this is a no-op.
-[ "$(hostname)" = the-main-machine ] || exit 0
-[ -d "the machine repo's checkout/.git" ] || exit 0
-systemctl --user start --no-block ship-syncthe MacBook agent.service 2>/dev/null || true
+# A Leapfrog commit on the main machine starts the ship sync that copies the
+# checkout to the MacBook. The unit's name is machine-local, in this clone's
+# Git config (README.md, "Main machine mirror"), so nothing about either
+# machine is committed here. Without the setting, or where the named unit does
+# not exist, this does nothing.
+unit="$(git config --get leapfrog.shipSyncUnit 2>/dev/null)" || exit 0
+[ -n "$unit" ] || exit 0
+systemctl --user cat -- "$unit" >/dev/null 2>&1 || exit 0
+systemctl --user start --no-block -- "$unit" 2>/dev/null ||
+  printf 'leapfrog post-commit: could not start %s\n' "$unit" >&2
 exit 0

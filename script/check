@@ -38,7 +38,7 @@ source = Path(sys.argv[1]).read_text()
 compile(source, sys.argv[1], "exec")
 PY
 
-# The the main machine ship sync patches an inert marketplace-plugin staging tree. These cases exercise
+# The main machine's ship sync patches an inert marketplace-plugin staging tree. These cases exercise
 # that public interface, which is the only one the sync uses.
 #
 # ⚠️ NOTHING HERE MAY ASSUME THE LOCAL PLUGIN IS GUARDED. The guard is applied on the MacBook and not on
@@ -64,13 +64,18 @@ if [ -f "$lock_plugin/Service.qml" ]; then
       # candidate this plugin does NOT carry reverses "successfully" having changed nothing. The
       # marker going away is the only proof the right one came off, and the copy is taken again
       # each time so a half-applied attempt cannot poison the next.
+      # ⚠️ NOR IS THE MARKER GOING AWAY, ON ITS OWN. On a plugin carrying v1.9, reversing v1.8 fails
+      # a hunk (exit 1) yet removes the marker, and that half-reversed file became the base: every
+      # newer guard then failed to apply to it, and the check stopped with "the newest guard no longer
+      # applies". Both are needed: every hunk reversed, and the marker gone.
       lock_base_ok=no
       for base_candidate in "$LEAPFROG_DIR/lock/"fingerprint-circuit-breaker*.patch; do
         cp "$lock_plugin/Service.qml" "$lock_base/Service.qml"
+        base_reversed=yes
         patch -R --forward --batch --silent --no-backup-if-mismatch -d "$lock_base" -p1 \
-          < "$base_candidate" >/dev/null 2>&1 || true
+          < "$base_candidate" >/dev/null 2>&1 || base_reversed=no
         rm -f "$lock_base"/*.orig "$lock_base"/*.rej
-        if ! grep -qF 'property int fingerprintFastFailures' "$lock_base/Service.qml"; then
+        if [ "$base_reversed" = yes ] && ! grep -qF 'property int fingerprintFastFailures' "$lock_base/Service.qml"; then
           lock_base_ok=yes
           break
         fi

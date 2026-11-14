@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.15 — unreleased
+
+- The post-commit hook works again. The rewrite that took machine names out of
+  this repository's history also rewrote the hook's machine check, its
+  checkout path and its unit name into text that matches nothing, so
+  `hooks/install` would have installed a hook that never starts the ship sync.
+  The hook now reads the unit from the clone's own Git config
+  (`leapfrog.shipSyncUnit`), which is never committed, and does nothing
+  without it or when the unit does not exist.
+- `install.sh` no longer looks for the renderer's old name. The same rewrite
+  had turned that name into a path with a space in it that cannot exist, and
+  the rename it was cleaning up after finished long ago.
+- `script/check` passes on the MacBook again. With guard v1.9 in the live
+  plugin, reversing v1.8 failed a hunk but still removed the guard's
+  marker, and the check took that half-reversed file as its unguarded base, so
+  every newer guard failed to apply and the check stopped. A candidate now
+  counts as the one the plugin carries only if all of it reverses and the
+  marker is gone.
+- The README's section on the main machine's mirror, and two comments, read
+  as sentences again.
+
 ## 0.2.14 — 2026-11-10
 
 - The lock screen lets go of the fingerprint reader while the screen is dark.

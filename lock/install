@@ -31,7 +31,7 @@ LIVE_PLUGIN_DIR="$(realpath -m -- "$LIVE_PLUGIN_DIR")"
 
 SERVICE="$PLUGIN_DIR/Service.qml"
 
-# A custom directory is an inert staging tree, not the live QML tree. the main machine
+# A custom directory is an inert staging tree, not the live QML tree. The main machine
 # uses this form to guard the exact marketplace copy before it crosses ships.
 if [ "$PLUGIN_DIR" = "$LIVE_PLUGIN_DIR" ]; then
   # ⚠️ No omarchy-shell means the lock state cannot be proved, and an unprovable state is treated

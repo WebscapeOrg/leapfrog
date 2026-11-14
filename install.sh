@@ -25,10 +25,6 @@ install -Dm755 "$LEAPFROG_DIR/bin/leapfrog" "$HOME/.local/bin/leapfrog"
 
 mkdir -p "$HOME/.config/t1bridge" "$HOME/.config/systemd/user" "$RETIRED_DIR"
 
-renderer="$HOME/.config/t1bridge/renderer"
-if [ "$(readlink "$renderer" 2>/dev/null || true)" = "$HOME/.local/bin/the MacBook-touchbar" ]; then
-  unlink "$renderer"
-fi
 "$HOME/.local/bin/leapfrog-touchbar" select
 
 old_unit="$HOME/.config/systemd/user/t1-camera-compat.service"
@@ -47,7 +43,6 @@ systemctl --user daemon-reload
 systemctl --user enable --now leapfrog-camera.service
 
 for old_binary in \
-  "$HOME/.local/bin/the MacBook-touchbar" \
   "$HOME/.local/libexec/t1-camera-relayd"; do
   if [ -f "$old_binary" ]; then
     install -Dm755 "$old_binary" "$RETIRED_DIR/$(basename "$old_binary")"

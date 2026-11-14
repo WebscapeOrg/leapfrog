@@ -48,12 +48,19 @@ root recovery shell open while fingerprint and password fallback are tested.
 leapfrog status
 ```
 
-## the main machine mirror
+## Main machine mirror
 
-the main machine keeps the authoritative clone and copies it only to the MacBook through
-its ship-sync job. Run `hooks/install` once in the the main machine clone so a
-Leapfrog commit starts that sync automatically. The hook is deliberately a
-no-op on every other machine.
+The main machine keeps the authoritative clone and copies it only to the
+MacBook through its ship-sync job. Run `hooks/install` once in the main
+machine's clone, and name the sync's systemd user unit in that clone's own Git
+config, which is never committed:
+
+```sh
+git config leapfrog.shipSyncUnit <the ship-sync unit for the MacBook>
+```
+
+A Leapfrog commit then starts that sync. The hook does nothing in a clone
+without the setting, or where the named unit does not exist.
 
 ## Data boundary
 
