@@ -1,0 +1,136 @@
+#!/bin/bash
+# Leapfrog's sleep hook for the MacBook (MacBookPro14,2, Apple T1). Installed as
+# /usr/lib/systemd/system-sleep/leapfrog-sleep by system/sleep/install.
+#
+# After an S3 ("deep") sleep the T1 is never told that the Mac is awake again,
+# so the Touch Bar and Touch ID stay dark while every T1Bridge service reports
+# ready. macOS and Windows evaluate the ACPI method
+# \_SB.PCI0.XHC1.RHUB.ASOC.SOCW(1) when they wake, and T1Bridge's display
+# driver also leaves the panel parked (standardagents/t1bridge#18, #47, #49).
+# After each wake this hook starts leapfrog-touchbar-wake in a transient unit,
+# which makes that call and then un-parks the panel if it is still parked.
+#
+# The call runs in that unit, not here, because post hooks run while user.slice
+# is frozen: an ACPI call that stalled in this hook would leave the desktop
+# frozen, while a stalled unit leaves only the Touch Bar dark. The call is made
+# only when the kernel counts a completed suspend (suspend_stats/success went
+# up): SOCW(1) to a T1 that never slept is the case reported to hang one of
+# these Macs (#18). Never evaluate ASOC.FRST: it hard-resets the T1 into
+# recovery mode.
+#
+# Before an S3 sleep it also stops two wake sources from ending the sleep a few
+# seconds in: the T1's own USB wake, and the lid's wake while the lid is still
+# open (the EC's "wake on lid open" then fires at once; such a sleep then wakes
+# from the keyboard, trackpad or power button, not from opening the lid). Both
+# go back to their previous setting after the wake.
+#
+# Acts only on a plain suspend into S3, the same gate as the Thunderbolt hook
+# beside it; after any suspend it still starts the panel check, which writes
+# nothing unless the panel is parked. Every path exits 0, so it can never block
+# sleep. Journal tags: leapfrog-sleep and leapfrog-touchbar-wake.
+
+# pre acted: "<deep|other> <suspend_stats/success before>"
+ACTIVE=/run/leapfrog-sleep.active
+RESTORE=/run/leapfrog-sleep.restore  # "<power/wakeup path> <value to restore>"
+SUSPENDS=/sys/power/suspend_stats/success
+PANEL_WAKE=/usr/lib/leapfrog/leapfrog-touchbar-wake
+
+log() { logger -t leapfrog-sleep -- "$*"; }
+
+# Touch Bar wake units still running. One stuck in the ACPI call cannot be stopped, and the
+# kernel then cancels every later suspend when it cannot freeze it.
+wake_units() {
+  systemctl list-units --no-legend --plain --state=activating,active,deactivating \
+    'leapfrog-touchbar-wake-*.service' 2>/dev/null | awk '{ print $1 }'
+}
+
+# The state systemd-sleep will write to /sys/power/state for a suspend, as in
+# thunderbolt-remove-rescan: the first SuspendState= entry the kernel supports.
+suspend_state() {
+  local want s
+  want=$(systemd-analyze cat-config systemd/sleep.conf 2>/dev/null | awk '
+    /^[[:space:]]*SuspendState[[:space:]]*=/ {
+      v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); gsub(/"/, "", v)
+      if (v ~ /^[[:space:]]*$/) s = ""; else s = s " " v
+    }
+    END { print s }')
+  for s in ${want:-mem standby freeze}; do
+    [[ " $(cat /sys/power/state 2>/dev/null) " == *" $s "* ]] && { echo "$s"; return 0; }
+  done
+  return 1
+}
+
+# Turn off system wake for one device, remembering the value to put back.
+disarm() {
+  local wakeup="$1/power/wakeup"
+  [[ -w $wakeup && $(cat "$wakeup" 2>/dev/null) == enabled ]] || return 0
+  if echo disabled > "$wakeup" 2>/dev/null; then
+    echo "$wakeup enabled" >> "$RESTORE"
+    log "pre: wake off for $(basename "$(readlink -f "$1")")"
+  fi
+}
+
+[[ $2 == suspend ]] || exit 0
+
+case "$1" in
+  pre)
+    rm -f "$ACTIVE" "$RESTORE"
+    # A Touch Bar check started by the last wake must not run during this sleep.
+    timeout 5 systemctl stop 'leapfrog-touchbar-wake-*.service' 2>/dev/null
+    stuck=$(wake_units)
+    [[ -z $stuck ]] || log "pre: WARNING $stuck would not stop; if the kernel cannot freeze it, this sleep is cancelled"
+    state=$(suspend_state)
+    mode=$(cat /sys/power/mem_sleep 2>/dev/null)
+    suspends=$(cat "$SUSPENDS" 2>/dev/null)
+    if [[ $state != mem || $mode != *'[deep]'* ]]; then
+      echo "other ${suspends:-?}" > "$ACTIVE"
+      log "pre: not S3 (state: ${state:-?}, mem_sleep: ${mode:-?}); only the panel check runs after it"
+      exit 0
+    fi
+    echo "deep ${suspends:-?}" > "$ACTIVE"
+    : > "$RESTORE"
+    for device in /sys/bus/usb/devices/*; do
+      [[ $(cat "$device/idVendor" 2>/dev/null) == 05ac && $(cat "$device/idProduct" 2>/dev/null) == 8600 ]] &&
+        disarm "$device"
+    done
+    if grep -qs open /proc/acpi/button/lid/*/state; then
+      for lid in /sys/bus/acpi/devices/PNP0C0D:*/physical_node; do
+        [[ -e $lid ]] && disarm "$lid"
+      done
+    fi
+    ;;
+  post)
+    [[ -f $ACTIVE ]] || exit 0
+    read -r mode before < "$ACTIVE"
+    rm -f "$ACTIVE"
+    if [[ -f $RESTORE ]]; then
+      while read -r wakeup value; do
+        [[ $wakeup == /sys/*/power/wakeup && -w $wakeup ]] && echo "$value" > "$wakeup" 2>/dev/null
+      done < "$RESTORE"
+      rm -f "$RESTORE"
+    fi
+    after=$(cat "$SUSPENDS" 2>/dev/null)
+    wake_call=()
+    if [[ $mode == deep ]]; then
+      stuck=$(wake_units)
+      if [[ -n $stuck ]]; then
+        log "post: WARNING $stuck is still running from an earlier wake, so the T1 gets no second wake call"
+      elif [[ ! $before =~ ^[0-9]+$ || ! $after =~ ^[0-9]+$ ]]; then
+        log "post: $SUSPENDS could not be read (${before:-?} before, ${after:-?} after), so the T1 gets no wake call"
+      elif ((after > before)); then
+        wake_call=(--wake-call)
+      else
+        log "post: the suspend did not complete (suspends counted: $before before, $after after), so the T1 gets no wake call"
+      fi
+    fi
+    if [[ -x $PANEL_WAKE ]]; then
+      systemd-run --quiet --no-block --collect \
+        --unit="leapfrog-touchbar-wake-$(date +%s%N)" \
+        --property=SyslogIdentifier=leapfrog-touchbar-wake "$PANEL_WAKE" "${wake_call[@]}" ||
+        log "post: WARNING could not start the Touch Bar wake"
+    else
+      log "post: WARNING $PANEL_WAKE is missing; the Touch Bar may stay dark"
+    fi
+    ;;
+esac
+exit 0

@@ -18,7 +18,9 @@ parts built around them:
   currently targets the installed Lock Screen Explorer clone; see
   [`lock/README.md`](lock/README.md).
 - `system/` — the reviewed PAM and module configuration for Touch ID and the
-  virtual camera.
+  virtual camera, and in `system/sleep/` the hooks that let the MacBook sleep and
+  wake with USB-C, the Touch Bar and Touch ID working; see
+  [`system/sleep/README.md`](system/sleep/README.md).
 - `theme-gallery/` — a local browser for checking the Omarchy colors and
   backgrounds that drive the renderer.
 - `bin/leapfrog` — one status and maintenance command for the complete setup.
@@ -46,6 +48,7 @@ root recovery shell open while fingerprint and password fallback are tested.
 
 ```sh
 leapfrog status
+leapfrog sleep      # what the sleep hooks did this boot; `leapfrog sleep -1` for the last one
 ```
 
 ## Main machine mirror

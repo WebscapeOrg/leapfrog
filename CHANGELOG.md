@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.2.16 — unreleased
+
+- The MacBook sleeps again. A closed lid now sleeps on battery and locks on
+  the charger, in place of the shutdown it has done since September.
+  `system/sleep/` adds two system-sleep hooks, a udev rule and their
+  installer, which writes the lid setting last, once everything a sleep needs
+  is in place. The first hook is omacom/omarchy#11570's Thunderbolt hook,
+  unchanged: it removes the Thunderbolt controllers before a deep sleep and
+  rescans them after, so the resume no longer stalls on them and USB-C comes
+  back. The second, after a completed deep sleep, sends the T1 the ACPI call
+  macOS makes when it wakes (`SOCW(1)`, through `acpi_call`) and then puts the
+  Touch Bar panel back in its awake power state if T1Bridge left it parked.
+  The call returned 0 and the panel un-parked after all 36 deep sleeps of the
+  lid tests. It also keeps the T1's USB wake and an open lid's wake from
+  ending a sleep a few seconds in.
+- On the charger a deep sleep on this MacBook ends by itself after a few
+  seconds, so a closed lid there keeps it awake and locked. The udev rule has
+  logind look at a closed lid again when the charger is plugged in or pulled
+  out, so pulling the charger with the lid shut puts the MacBook to sleep.
+  Telling the T1 before the sleep (`SOCW(0)`) did not change that and is not
+  included.
+- `system/sleep/install repo` switches T1Bridge to its authors' signed package
+  repository, so Omarchy updates keep it current, and keeps that repository
+  through `omarchy refresh pacman` with an Omarchy hook.
+- A critically low battery now shuts the MacBook down. UPower's default asked
+  for suspend-then-hibernate, which the MacBook cannot finish.
+- `sudo system/sleep/install remove` puts the shutdown back.
+- `leapfrog status` shows whether the sleep hooks are installed and what a
+  closed lid does; `leapfrog sleep` shows what the hooks did this boot.
+
 ## 0.2.15 — unreleased
 
 - The post-commit hook works again. The rewrite that took machine names out of

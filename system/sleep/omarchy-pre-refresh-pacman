@@ -1,0 +1,15 @@
+#!/bin/bash
+# Leapfrog: keep T1Bridge's signed package repository in /etc/pacman.conf.
+# `omarchy refresh pacman` rewrites that file from Omarchy's template and then
+# runs this hook (Omarchy's documented pre-refresh-pacman hook), so the Include
+# line goes back at the end of the file before the package transaction. Installed
+# by Leapfrog's system/sleep/install repo; the sudo asks for its own password.
+
+CONF=/etc/pacman.conf
+SNIPPET=/etc/pacman.d/standardagents.conf
+MARKER="Include = $SNIPPET"
+
+[[ -r $SNIPPET ]] || exit 0
+grep -qxF "$MARKER" "$CONF" && exit 0
+printf '\n# T1Bridge packages, kept here by Leapfrog (system/sleep/install repo).\n%s\n' "$MARKER" |
+  sudo tee -a "$CONF" >/dev/null

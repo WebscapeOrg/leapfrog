@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Install Leapfrog's sleep support on the MacBook. See system/sleep/README.md.
+#
+#   sudo system/sleep/install repo   add T1Bridge's signed package repository
+#   sudo system/sleep/install        install acpi_call, the two sleep hooks, the
+#                                    charger's lid re-check and the critical-battery
+#                                    shutdown, then make a closed lid sleep on battery
+#                                    and lock on the charger
+#   sudo system/sleep/install status
+#   sudo system/sleep/install remove  back to the lid setting from before
+set -euo pipefail
+
+SLEEP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+scratch=""
+trap '[ -n "$scratch" ] && [ -d "$scratch" ] && rm -rf -- "${scratch:?}"' EXIT
+HOOK_DIR=/usr/lib/systemd/system-sleep
+LIB_DIR=/usr/lib/leapfrog
+HOOKS=(thunderbolt-remove-rescan leapfrog-sleep)
+PANEL_WAKE=leapfrog-touchbar-wake
+LID_RULE=/etc/udev/rules.d/90-leapfrog-lid-recheck.rules
+# After the machine's own 30-macbook-lid.conf, which shuts the MacBook down on a closed lid.
+LID_CONF=/etc/systemd/logind.conf.d/40-leapfrog-lid-sleep.conf
+REPO_CONF=/etc/pacman.d/standardagents.conf
+REPO_INCLUDE="Include = $REPO_CONF"
+KEY_FINGERPRINT=35B166F78B063B04DE1E3D913E6C4216EB03D371
+KEY_URL=https://linux.standardagents.ai/arch/standardagents/x86_64/t1bridge-signing-key.asc
+OMARCHY_HOOK=leapfrog-standardagents-repo
+UPOWER_CONF=/etc/UPower/UPower.conf.d/60-leapfrog-critical-poweroff.conf
+BACKUP_DIR="/var/backups/leapfrog/$(date +%Y%m%d-%H%M%S)"
+
+die() {
+  printf 'leapfrog-sleep: %s\n' "$*" >&2
+  exit 1
+}
+say() { printf 'leapfrog-sleep: %s\n' "$*"; }
+
+[ "$(id -u)" -eq 0 ] || die "run this from a visible terminal: sudo $0 ${*:-}"
+model="$(cat /sys/class/dmi/id/product_name 2>/dev/null || true)"
+[ "$model" = MacBookPro14,2 ] || die "this is for a MacBookPro14,2; this machine reports '${model:-unknown}'"
+
+# What logind does now with a closed lid, as it reports it after its last reload:
+# HandleLidSwitch on battery, HandleLidSwitchExternalPower on the charger.
+lid_action() {
+  busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager "$1" 2>/dev/null | awk '{ gsub(/"/, "", $2); print $2 }'
+}
+lid_summary() {
+  printf '%s on battery, %s on the charger' \
+    "$(lid_action HandleLidSwitch)" "$(lid_action HandleLidSwitchExternalPower)"
+}
+
+repo() {
+  if ! pacman-key --list-keys "$KEY_FINGERPRINT" >/dev/null 2>&1; then
+    local fingerprint
+    scratch="$(mktemp -d)"
+    mkdir -m 700 "$scratch/gnupg"
+    curl -fsSL -o "$scratch/key.asc" "$KEY_URL"
+    fingerprint="$(GNUPGHOME="$scratch/gnupg" gpg --batch --with-colons --show-keys "$scratch/key.asc" |
+      awk -F: '$1 == "fpr" && !found { print $10; found = 1 }')" || fingerprint=""
+    [ "$fingerprint" = "$KEY_FINGERPRINT" ] ||
+      die "the downloaded signing key is ${fingerprint:-unreadable}, not $KEY_FINGERPRINT; nothing changed"
+    pacman-key --add "$scratch/key.asc" >/dev/null
+  fi
+  pacman-key --lsign-key "$KEY_FINGERPRINT" >/dev/null 2>&1 || die "could not trust key $KEY_FINGERPRINT"
+  say "T1Bridge signing key $KEY_FINGERPRINT is trusted"
+
+  # Single quotes keep $repo and $arch literal, as pacman wants them.
+  printf '%s\n' \
+    '# T1Bridge packages (standardagents/t1bridge), kept by Leapfrog system/sleep/install repo.' \
+    '[standardagents]' \
+    'SigLevel = Required DatabaseRequired' \
+    'Server = https://linux.standardagents.ai/arch/$repo/$arch' > "$REPO_CONF"
+  chmod 644 "$REPO_CONF"
+
+  # Last in the file, so the repository can only add packages that Arch and Omarchy do not
+  # have, never stand in for one of theirs.
+  if ! grep -qxF "$REPO_INCLUDE" /etc/pacman.conf; then
+    install -d "$BACKUP_DIR/etc"
+    cp -a /etc/pacman.conf "$BACKUP_DIR/etc/pacman.conf"
+    say "backed up /etc/pacman.conf to $BACKUP_DIR/etc/pacman.conf"
+    printf '\n# T1Bridge packages, kept here by Leapfrog (system/sleep/install repo).\n%s\n' \
+      "$REPO_INCLUDE" >> /etc/pacman.conf
+  fi
+  pacman-conf --repo-list | grep -x standardagents >/dev/null || die "pacman does not read the repository from /etc/pacman.conf"
+  say "/etc/pacman.conf includes $REPO_CONF"
+
+  # `omarchy refresh pacman` rewrites /etc/pacman.conf; Omarchy's documented
+  # pre-refresh hook puts the Include back each time.
+  local user="${SUDO_USER:-}" home
+  if [ -n "$user" ] && [ "$user" != root ]; then
+    home="$(getent passwd "$user" | cut -d: -f6)"
+    runuser -u "$user" -- mkdir -p "$home/.config/omarchy/hooks/pre-refresh-pacman.d"
+    install -m755 -o "$user" -g "$(id -gn "$user")" "$SLEEP_DIR/omarchy-pre-refresh-pacman" \
+      "$home/.config/omarchy/hooks/pre-refresh-pacman.d/$OMARCHY_HOOK"
+    say "Omarchy keeps the repository after a pacman refresh ($home/.config/omarchy/hooks/pre-refresh-pacman.d/$OMARCHY_HOOK)"
+  fi
+  say "next: run 'omarchy update', which brings T1Bridge to the repository's version, then: sudo $0"
+}
+
+# A hook file that a package installed (Omarchy, once omacom/omarchy#11570 is merged) is
+# the package's to update and remove, not ours.
+package_owned() { pacman -Qqo "$1" >/dev/null 2>&1; }
+
+install_hooks() {
+  # The T1 wake call names this device and method; refuse firmware without them.
+  grep -qxF '\_SB_.PCI0.XHC1.RHUB.ASOC' /sys/bus/acpi/devices/*/path 2>/dev/null &&
+    grep -aqs SOCW /sys/firmware/acpi/tables/DSDT /sys/firmware/acpi/tables/SSDT* ||
+    die "this firmware has no \\_SB.PCI0.XHC1.RHUB.ASOC.SOCW, so the Touch Bar wake call cannot work; nothing changed"
+  pacman -Q acpi_call-dkms >/dev/null 2>&1 || pacman -S --needed --noconfirm acpi_call-dkms
+  modprobe acpi_call || die "acpi_call does not load on kernel $(uname -r); is its DKMS build there? (dkms status)"
+  install -d "$HOOK_DIR" "$LIB_DIR"
+  for hook in "${HOOKS[@]}"; do
+    if package_owned "$HOOK_DIR/$hook"; then
+      say "$HOOK_DIR/$hook belongs to $(pacman -Qqo "$HOOK_DIR/$hook"); left as it is"
+      continue
+    fi
+    install -m755 "$SLEEP_DIR/$hook" "$HOOK_DIR/$hook"
+  done
+  install -m755 "$SLEEP_DIR/$PANEL_WAKE" "$LIB_DIR/$PANEL_WAKE"
+  say "installed ${HOOKS[*]} in $HOOK_DIR and $PANEL_WAKE in $LIB_DIR"
+  install -Dm644 "$SLEEP_DIR/90-leapfrog-lid-recheck.rules" "$LID_RULE"
+  udevadm control --reload || say "WARNING udev did not reload its rules; the lid re-check starts after a reboot"
+  say "pulling the charger with the lid shut now makes logind look at the lid again ($LID_RULE)"
+  install -Dm644 "$SLEEP_DIR/upower-critical-poweroff.conf" "$UPOWER_CONF"
+  systemctl try-restart upower.service
+  say "a critically low battery now shuts the MacBook down ($UPOWER_CONF)"
+  # Last, once everything a sleep needs is in place. On the charger a deep sleep ends by itself
+  # every few seconds on this MacBook, so a closed lid there keeps it awake and locked; pulling the
+  # charger with the lid shut then makes it sleep (90-leapfrog-lid-recheck.rules).
+  install -d "$(dirname "$LID_CONF")"
+  printf '%s\n' \
+    '# Leapfrog (system/sleep/install): a closed lid sleeps on battery and locks on the charger.' \
+    '# `sudo system/sleep/install remove` takes this away again.' \
+    '[Login]' \
+    'HandleLidSwitch=suspend' \
+    'HandleLidSwitchExternalPower=lock' > "$LID_CONF"
+  chmod 644 "$LID_CONF"
+  systemctl reload systemd-logind
+  status
+}
+
+remove() {
+  rm -f -- "$LID_CONF"
+  systemctl reload systemd-logind
+  for hook in "${HOOKS[@]}"; do
+    package_owned "$HOOK_DIR/$hook" || rm -f "$HOOK_DIR/$hook"
+  done
+  rm -f "$LIB_DIR/$PANEL_WAKE"
+  rmdir "$LIB_DIR" 2>/dev/null || true
+  rm -f "$LID_RULE"
+  udevadm control --reload || say "WARNING udev did not reload its rules; the lid re-check stops after a reboot"
+  rm -f "$UPOWER_CONF"
+  systemctl try-restart upower.service
+  say "removed the sleep hooks, the lid setting, the lid re-check and the critical-battery shutdown; a closed lid does: $(lid_summary)"
+  say "acpi_call-dkms and the T1Bridge repository stay (pacman -R acpi_call-dkms; delete $REPO_CONF, its Include line in /etc/pacman.conf and Omarchy's ~/.config/omarchy/hooks/pre-refresh-pacman.d/$OMARCHY_HOOK)"
+}
+
+status() {
+  local hook
+  say "T1Bridge $(pacman -Q t1bridge 2>/dev/null | awk '{ print $2 }'), repository: $(grep -qxF "$REPO_INCLUDE" /etc/pacman.conf && echo configured || echo 'not configured')"
+  say "acpi_call: $(pacman -Q acpi_call-dkms 2>/dev/null || echo 'not installed'), loaded: $(grep -q '^acpi_call ' /proc/modules && echo yes || echo no)"
+  for hook in "${HOOKS[@]}"; do
+    say "$hook: $([ -x "$HOOK_DIR/$hook" ] && echo installed || echo missing)"
+  done
+  say "lid re-check when the charger changes: $([ -f "$LID_RULE" ] && echo installed || echo missing)"
+  say "critical battery: $([ -f "$UPOWER_CONF" ] && echo 'shuts down' || echo "UPower's own choice")"
+  say "sleep mode: $(cat /sys/power/mem_sleep)"
+  say "a closed lid does: $(lid_summary)"
+  say "lid setting: $([ -f "$LID_CONF" ] && echo "$LID_CONF" || echo "missing; a closed lid follows the machine's own setting")"
+  return 0
+}
+
+case "${1:-install}" in
+  repo) repo ;;
+  install) install_hooks ;;
+  remove) remove ;;
+  status) status ;;
+  *) die "usage: sudo $0 [repo|install|remove|status]" ;;
+esac

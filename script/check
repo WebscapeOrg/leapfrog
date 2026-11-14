@@ -26,17 +26,30 @@ for script in \
   "$LEAPFROG_DIR/hooks/install" \
   "$LEAPFROG_DIR/hooks/post-commit" \
   "$LEAPFROG_DIR/lock/install" \
-  "$LEAPFROG_DIR/system/install"; do
+  "$LEAPFROG_DIR/system/install" \
+  "$LEAPFROG_DIR/system/sleep/install" \
+  "$LEAPFROG_DIR/system/sleep/leapfrog-sleep" \
+  "$LEAPFROG_DIR/system/sleep/thunderbolt-remove-rescan" \
+  "$LEAPFROG_DIR/system/sleep/omarchy-pre-refresh-pacman"; do
   bash -n "$script"
 done
 
-python3 - "$LEAPFROG_DIR/theme-gallery/generate_gallery.py" <<'PY'
+python3 - "$LEAPFROG_DIR/theme-gallery/generate_gallery.py" \
+  "$LEAPFROG_DIR/system/sleep/leapfrog-touchbar-wake" <<'PY'
 from pathlib import Path
 import sys
 
-source = Path(sys.argv[1]).read_text()
-compile(source, sys.argv[1], "exec")
+for path in sys.argv[1:]:
+    compile(Path(path).read_text(), path, "exec")
 PY
+
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm verify --no-summary "$LEAPFROG_DIR/system/sleep/90-leapfrog-lid-recheck.rules"
+fi
+# The Thunderbolt sleep hook is omacom/omarchy#11570's file at 3aab5a0, unchanged, which is
+# what system/sleep/README.md tells its readers. A local edit has to change both.
+printf '%s  %s\n' 3e361ee287215451274d25cd03a1c97afb8634c5f1aa3bd9f1e2cbb1773744b1 \
+  "$LEAPFROG_DIR/system/sleep/thunderbolt-remove-rescan" | sha256sum --check --strict --quiet
 
 # The main machine's ship sync patches an inert marketplace-plugin staging tree. These cases exercise
 # that public interface, which is the only one the sync uses.

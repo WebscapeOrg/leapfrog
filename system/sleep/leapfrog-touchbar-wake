@@ -1,0 +1,142 @@
+#!/usr/bin/python3 -I
+"""Tell the T1 the Mac is awake after a sleep, then un-park the Touch Bar panel.
+
+After an S3 sleep nothing tells the T1 that the Mac woke, so the Touch Bar and
+Touch ID stay dark. With --wake-call this first evaluates the ACPI method macOS
+calls on wake, \\_SB.PCI0.XHC1.RHUB.ASOC.SOCW(1), through acpi_call. Then, after
+a few seconds for the T1 to settle, it reads HID feature report 3 on the
+iBridge's interface 6 (USB 05ac:8600). T1Bridge's display driver parks the
+panel for sleep (byte 1 = 0x01) and does not write the awake value (0x02) back,
+so the panel accepts frames but stays dark. When the panel is parked this
+writes the awake report the community fixes use (standardagents/t1bridge#18,
+#47, #49), at most three times; in any other state it writes nothing and reads
+again until 20 s have passed. A report reading 0x02 means un-parked, not proven lit: #18 has a
+case of 0x02 with the strip still dark. Remove this once T1Bridge does it.
+
+Installed as /usr/lib/leapfrog/leapfrog-touchbar-wake and started in a
+transient unit by the leapfrog-sleep hook after each wake. Exits 0 when the
+panel reads un-parked, 1 otherwise.
+"""
+
+import fcntl
+import glob
+import os
+import subprocess
+import sys
+import time
+
+ACPI_CALL = "/proc/acpi/call"
+WAKE_METHOD = r"\_SB.PCI0.XHC1.RHUB.ASOC.SOCW"
+VENDOR, PRODUCT, INTERFACE = "05ac", "8600", "06"
+REPORT_ID = 3
+REPORT_LENGTH = 15
+PARKED, AWAKE = 0x01, 0x02
+AWAKE_REPORT = bytes([REPORT_ID, AWAKE, 0xF4, 0x01]) + bytes(REPORT_LENGTH - 4)
+SETTLE_SECONDS = 3
+WAIT_SECONDS = 20
+RETRY_SECONDS = 0.5
+MAX_WRITES = 3
+
+
+def hid_feature_ioctl(number):
+    """_IOC(_IOC_READ | _IOC_WRITE, 'H', number, REPORT_LENGTH) from linux/hidraw.h."""
+    return (3 << 30) | (REPORT_LENGTH << 16) | (ord("H") << 8) | number
+
+
+HIDIOCSFEATURE = hid_feature_ioctl(0x06)
+HIDIOCGFEATURE = hid_feature_ioctl(0x07)
+
+
+def say(message, problem=False):
+    print(message, file=sys.stderr if problem else sys.stdout, flush=True)
+
+
+def wake_call():
+    subprocess.run(["/usr/bin/modprobe", "acpi_call"], check=False)
+    try:
+        with open(ACPI_CALL, "w") as call:
+            call.write(f"{WAKE_METHOD} 0x1")
+        with open(ACPI_CALL) as call:
+            result = call.read().replace("\0", "").strip()
+    except OSError as error:
+        say(f"T1 wake call SOCW(1) not sent: {error}", problem=True)
+        return
+    say(f"T1 wake call SOCW(1): {result or 'no result'}", problem=result.startswith("Error"))
+
+
+def sysfs_value(path):
+    try:
+        with open(path) as value:
+            return value.read().strip()
+    except OSError:
+        return None
+
+
+def panel_node():
+    for node in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        interface = os.path.dirname(os.path.realpath(os.path.join(node, "device")))
+        usb_device = os.path.dirname(interface)
+        identity = (
+            sysfs_value(os.path.join(usb_device, "idVendor")),
+            sysfs_value(os.path.join(usb_device, "idProduct")),
+            sysfs_value(os.path.join(interface, "bInterfaceNumber")),
+        )
+        if identity == (VENDOR, PRODUCT, INTERFACE):
+            return "/dev/" + os.path.basename(node)
+    return None
+
+
+def power_state(descriptor):
+    report = bytearray(REPORT_LENGTH)
+    report[0] = REPORT_ID
+    fcntl.ioctl(descriptor, HIDIOCGFEATURE, report)
+    return report[1]
+
+
+def unpark(path, may_write):
+    """Read the panel's power state, write the awake report only if it is parked
+    and may_write, and return the state before and after."""
+    descriptor = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+    try:
+        before = power_state(descriptor)
+        if before != PARKED or not may_write:
+            return before, before
+        fcntl.ioctl(descriptor, HIDIOCSFEATURE, bytearray(AWAKE_REPORT))
+        return before, power_state(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def main(arguments):
+    if "--wake-call" in arguments:
+        wake_call()
+    time.sleep(SETTLE_SECONDS)
+    deadline = time.monotonic() + WAIT_SECONDS
+    writes = 0
+    while True:
+        path = panel_node()
+        if path is None:
+            problem = "the iBridge display interface (05ac:8600, interface 6) is not present"
+        else:
+            try:
+                before, after = unpark(path, writes < MAX_WRITES)
+                if before == PARKED and writes < MAX_WRITES:
+                    writes += 1
+            except OSError as error:
+                problem = f"{path}: {error}"
+            else:
+                if after == AWAKE and before == AWAKE:
+                    say(f"{path}: panel was not parked")
+                    return 0
+                if after == AWAKE:
+                    say(f"{path}: panel un-parked ({before:#04x} -> {after:#04x})")
+                    return 0
+                problem = f"{path}: panel power state {before:#04x} -> {after:#04x}"
+        if time.monotonic() >= deadline:
+            say(f"{problem}; gave up after {WAIT_SECONDS} s", problem=True)
+            return 1
+        time.sleep(RETRY_SECONDS)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

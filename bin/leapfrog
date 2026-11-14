@@ -11,6 +11,21 @@ unit_state() {
   fi
 }
 
+# What logind does now with a closed lid, as it reports it after its last reload.
+lid_action() {
+  busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager "$1" 2>/dev/null | awk '{ gsub(/"/, "", $2); print $2 }'
+}
+
+# The sleep hooks' journal for one boot (0 is this one, -1 the one before):
+# each sleep and wake, what the hooks did, and the kernel's suspend lines.
+sleep_log() {
+  journalctl -b "${1:-0}" --no-pager -o short \
+    -t systemd-sleep -t thunderbolt-remove-rescan -t leapfrog-sleep \
+    -t leapfrog-touchbar-wake -t kernel |
+    awk '$5 != "kernel:" || /PM: suspend (entry|exit)|ACPI: PM: Waking up|after resume|PM: (Some devices|Device .* failed)/'
+}
+
 status() {
   printf 'T1Bridge hardware: %s\n' "$(unit_state system t1-touchbar-hw.service)"
   printf 'T1Bridge keybag: %s\n' "$(unit_state system t1bridge-keybag.service)"
@@ -26,6 +41,23 @@ status() {
     printf 'Lock-screen guard: unavailable (stock lock is not patched)\n'
   fi
   printf 'Renderer: %s\n' "$(readlink "$HOME/.config/t1bridge/renderer" 2>/dev/null || printf 'stock')"
+  sleep_parts=0
+  for part in /usr/lib/systemd/system-sleep/leapfrog-sleep /usr/lib/systemd/system-sleep/thunderbolt-remove-rescan \
+    /usr/lib/leapfrog/leapfrog-touchbar-wake /etc/udev/rules.d/90-leapfrog-lid-recheck.rules \
+    /etc/systemd/logind.conf.d/40-leapfrog-lid-sleep.conf /etc/UPower/UPower.conf.d/60-leapfrog-critical-poweroff.conf; do
+    [ -e "$part" ] && sleep_parts=$((sleep_parts + 1))
+  done
+  if [ "$sleep_parts" -eq 0 ]; then
+    printf 'Sleep hooks: not installed (system/sleep/README.md)\n'
+  elif [ "$sleep_parts" -lt 6 ]; then
+    printf 'Sleep hooks: incomplete; run sudo system/sleep/install again\n'
+  elif ! modinfo -k "$(uname -r)" acpi_call >/dev/null 2>&1; then
+    printf 'Sleep hooks: installed, but acpi_call is not built for kernel %s (dkms status)\n' "$(uname -r)"
+  else
+    printf 'Sleep hooks: installed\n'
+  fi
+  printf 'Closed lid: %s on battery, %s on the charger\n' \
+    "$(lid_action HandleLidSwitch)" "$(lid_action HandleLidSwitchExternalPower)"
   if command -v v4l2-ctl >/dev/null 2>&1; then
     v4l2-ctl --list-devices 2>/dev/null || true
   fi
@@ -55,6 +87,9 @@ case "${1:-status}" in
   install)
     exec "$LEAPFROG_ROOT/install.sh"
     ;;
+  sleep)
+    sleep_log "${2:-0}"
+    ;;
   stock)
     exec "$HOME/.local/bin/leapfrog-touchbar" stock
     ;;
@@ -62,7 +97,7 @@ case "${1:-status}" in
     exec "$HOME/.local/bin/leapfrog-touchbar" select
     ;;
   *)
-    printf 'Usage: leapfrog {status|preview [file]|gallery|install|stock|select}\n' >&2
+    printf 'Usage: leapfrog {status|sleep [boot]|preview [file]|gallery|install|stock|select}\n' >&2
     exit 2
     ;;
 esac

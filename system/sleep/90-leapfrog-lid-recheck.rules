@@ -1,0 +1,17 @@
+# Leapfrog (system/sleep/install): when the charger is plugged in or pulled out, make logind
+# look at a closed lid again. On the charger a closed lid keeps the MacBook awake and locked;
+# logind watches the lid but not the charger, so pulling the charger with the lid shut
+# would otherwise wait for some unrelated event before the MacBook sleeps on battery. Any message to
+# logind runs its closed-lid re-check (systemd src/login/logind-button.c, button_recheck).
+#
+# logind counts the Mac as on battery only once the charger is offline AND the battery reads
+# Discharging (src/shared/battery-util.c, on_ac_power); until then it assumes the charger. The
+# battery can still read Full for a moment after an unplug, with no later notice
+# (drivers/acpi/battery.c), so this pings when the charger changes, again 15 seconds after it
+# goes offline, and whenever the battery reports Discharging.
+ACTION!="change", GOTO="leapfrog_lid_recheck_end"
+SUBSYSTEM!="power_supply", GOTO="leapfrog_lid_recheck_end"
+KERNEL=="ADP1", RUN+="/usr/bin/busctl --timeout=5 call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.DBus.Peer Ping"
+KERNEL=="ADP1", ENV{POWER_SUPPLY_ONLINE}=="0", RUN+="/usr/bin/systemd-run --quiet --no-block --collect --on-active=15s /usr/bin/busctl --timeout=5 call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.DBus.Peer Ping"
+KERNEL=="BAT0", ENV{POWER_SUPPLY_STATUS}=="Discharging", RUN+="/usr/bin/busctl --timeout=5 call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.DBus.Peer Ping"
+LABEL="leapfrog_lid_recheck_end"
