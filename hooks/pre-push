@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Invariant: the pattern searched below is the one in hooks/commit-msg; keep the two the same.
+remote="$1"
+zero=$(printf '0%.0s' $(seq 40))
+work="$(mktemp -d)"
+trap 'rm -rf -- "${work:?}"' EXIT
+status=0
+
+look_for_a_session_link() { # look_for_a_session_link <sha>: reads the message in $work/message
+  if grep -qiE '^[[:space:]]*Claude-Session:|claude\.ai/code/session_' "$work/message"; then
+    printf 'leapfrog pre-push: %s carries a Claude session link, and this repository is public.\n' \
+      "$1" >&2
+    status=1
+  fi
+}
+
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+
+  object="$local_sha"
+  while [ "$(git cat-file -t "$object" 2> /dev/null)" = tag ]; do
+    git cat-file tag "$object" > "$work/message"
+    look_for_a_session_link "$object"
+    object="$(sed -n '1s/^object //p' "$work/message")"
+  done
+
+  range=("$local_sha" --not "--remotes=$remote")
+  if [ "$remote_sha" != "$zero" ] && git cat-file -e "${remote_sha}^{commit}" 2> /dev/null; then
+    range+=("$remote_sha")
+  fi
+  if ! git rev-list "${range[@]}" > "$work/commits" 2> "$work/why"; then
+    printf 'leapfrog pre-push: the commits being pushed could not be listed, so none were\n' >&2
+    printf 'checked. Refusing rather than passing. git said: %s\n' "$(head -n 1 "$work/why")" >&2
+    exit 1
+  fi
+  while read -r sha; do
+    [ -n "$sha" ] || continue
+    git log -1 --format='%B' "$sha" > "$work/message"
+    look_for_a_session_link "$sha"
+  done < "$work/commits"
+done
+
+if [ "$status" -ne 0 ]; then
+  printf 'Rewrite those messages (git commit --amend for the last one, git rebase -i further back,\n' >&2
+  printf 'git tag -f -a for a tag) and push again.\n' >&2
+fi
+exit "$status"

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.19 — unreleased
+
+- `leapfrog` uses the checkout that it was started from. An installed command
+  keeps using `~/code/leapfrog`, and `LEAPFROG_ROOT` still overrides both.
+- Two Git hooks keep Claude session links out of this public repository.
+  `commit-msg` refuses such a message, and `pre-push` reads every commit and
+  every annotated tag that the remote does not have yet. `hooks/install` adds
+  them, also from a linked worktree. It refuses a copy of Leapfrog that is no
+  checkout of its own, and a checkout whose Git takes its hooks from elsewhere.
+
 ## 0.2.18 — unreleased
 
 - The camera relay configures once and builds without a missing command

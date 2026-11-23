@@ -68,6 +68,9 @@ git config leapfrog.shipSyncUnit <the ship-sync unit for the MacBook>
 A Leapfrog commit then starts that sync. The hook does nothing in a clone
 without the setting, or where the named unit does not exist.
 
+`hooks/install` also adds two hooks that keep Claude session links out of the
+commit messages and tags of this public repository.
+
 ## Data boundary
 
 Apple firmware, T1 keybags, fingerprint enrollments, generated wallpaper

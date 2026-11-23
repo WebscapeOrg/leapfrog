@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-LEAPFROG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LEAPFROG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
-if [ ! -d "$LEAPFROG_DIR/.git" ]; then
+if [ "$(git -C "$LEAPFROG_DIR" rev-parse --show-toplevel 2> /dev/null)" != "$LEAPFROG_DIR" ]; then
   printf 'Leapfrog is not a Git checkout: %s\n' "$LEAPFROG_DIR" >&2
   exit 1
 fi
+if elsewhere="$(git -C "$LEAPFROG_DIR" config --get core.hooksPath)"; then
+  printf 'Git takes its hooks from %s here (core.hooksPath), so these would never run.\n' "$elsewhere" >&2
+  exit 1
+fi
+git_dir="$(git -C "$LEAPFROG_DIR" rev-parse --path-format=absolute --git-common-dir)"
 
-install -Dm755 "$LEAPFROG_DIR/hooks/post-commit" "$LEAPFROG_DIR/.git/hooks/post-commit"
-printf 'Installed the Leapfrog post-commit hook.\n'
+mkdir -p "$git_dir/hooks"
+for hook in post-commit commit-msg pre-push; do
+  install -m755 "$LEAPFROG_DIR/hooks/$hook" "$git_dir/hooks/$hook"
+done
+printf 'Installed the Leapfrog post-commit, commit-msg and pre-push hooks.\n'

@@ -2,6 +2,8 @@
 set -euo pipefail
 
 LEAPFROG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+unset LEAPFROG_ROOT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 # The agents' working notes under docs/ hold private details, and this repository is public.
 # .gitignore stops them being added, but not a forced add or a file tracked before the rule, so
@@ -26,6 +28,8 @@ for script in \
   "$LEAPFROG_DIR/camera/build-relay" \
   "$LEAPFROG_DIR/hooks/install" \
   "$LEAPFROG_DIR/hooks/post-commit" \
+  "$LEAPFROG_DIR/hooks/commit-msg" \
+  "$LEAPFROG_DIR/hooks/pre-push" \
   "$LEAPFROG_DIR/lock/install" \
   "$LEAPFROG_DIR/system/install" \
   "$LEAPFROG_DIR/system/sleep/install" \
@@ -58,6 +62,171 @@ cp "$LEAPFROG_DIR/bin/leapfrog" "$root_tmp/bin/leapfrog-copied"
 chmod 755 "$root_tmp/bin/leapfrog-copied"
 root_case "copied onto PATH" "$root_tmp/bin/leapfrog-copied" "$root_tmp/home" "$root_tmp/home/code/leapfrog"
 rm -rf -- "${root_tmp:?}"
+trap - EXIT
+
+hook_tmp="$(mktemp -d)"
+trap 'rm -rf -- "${hook_tmp:?}"' EXIT
+printf 'a change\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n' > "$hook_tmp/clean"
+printf 'a change\n\nClaude-Session: https://claude.ai/code/session_0TEST\n' > "$hook_tmp/leaky"
+if ! "$LEAPFROG_DIR/hooks/commit-msg" "$hook_tmp/clean" 2>/dev/null; then
+  printf 'script/check: commit-msg refused a message carrying no session link\n' >&2
+  exit 1
+fi
+if "$LEAPFROG_DIR/hooks/commit-msg" "$hook_tmp/leaky" 2>/dev/null; then
+  printf 'script/check: commit-msg let a Claude session link through\n' >&2
+  exit 1
+fi
+scissors='# ------------------------ >8 ------------------------'
+diff_line='+a line of the diff that names claude.ai/code/session_'
+{ cat "$hook_tmp/clean"; printf '%s\n' "$scissors" "$diff_line"; } > "$hook_tmp/clean-verbose"
+{ cat "$hook_tmp/leaky"; printf '%s\n' "$scissors" "$diff_line"; } > "$hook_tmp/leaky-verbose"
+if ! "$LEAPFROG_DIR/hooks/commit-msg" "$hook_tmp/clean-verbose" 2>/dev/null; then
+  printf 'script/check: commit-msg read the diff that git commit -v shows below a clean message\n' >&2
+  exit 1
+fi
+if "$LEAPFROG_DIR/hooks/commit-msg" "$hook_tmp/leaky-verbose" 2>/dev/null; then
+  printf 'script/check: commit-msg let a Claude session link through under git commit -v\n' >&2
+  exit 1
+fi
+(
+  cd "$hook_tmp"
+  git init -q repo
+  cd repo
+  git config user.email check@example.invalid
+  git config user.name "Leapfrog check"
+  git commit -q --allow-empty -m "the first one"
+  git rev-parse HEAD > ../first-sha
+  git commit -q --allow-empty -F ../leaky
+  echo one > a
+  git add a
+  git commit -q -m "base"
+  git rev-parse HEAD > ../base-sha
+  echo two > b
+  git add b
+  git commit -q -m "a clean change"
+  git rev-parse HEAD > ../clean-sha
+  echo three > c
+  git add c
+  git commit -q -F - <<'MESSAGE'
+a change that leaks
+
+Claude-Session: https://claude.ai/code/session_0TEST
+MESSAGE
+  git rev-parse HEAD > ../leaky-sha
+  {
+    printf 'a long change that leaks\n\nClaude-Session: https://claude.ai/code/session_0TEST\n'
+    for line in $(seq 2000); do
+      printf 'padding line %s, here to carry this message past a pipe buffer\n' "$line"
+    done
+  } > ../long-message
+  git commit -q --allow-empty -F ../long-message
+  git rev-parse HEAD > ../long-leaky-sha
+  git tag -a -F ../clean clean-tag "$(cat ../clean-sha)"
+  git rev-parse clean-tag > ../clean-tag-sha
+  git tag -a -F ../leaky leaky-tag "$(cat ../clean-sha)"
+  git rev-parse leaky-tag > ../leaky-tag-sha
+  git -c advice.nestedTag=false tag -a -m "a tag of that tag" tag-of-the-leaky-tag leaky-tag
+  git rev-parse tag-of-the-leaky-tag > ../tag-of-the-leaky-tag-sha
+  git update-ref refs/remotes/public/main "$(cat ../base-sha)"
+  git update-ref refs/remotes/private/main "$(cat ../leaky-sha)"
+  printf '%s\n' 0123456789012345678901234567890123456789 > ../missing-sha
+)
+hook_push() { # hook_push <tip sha file> [remote sha] [remote]: feed pre-push one ref line, for the remote "public" unless named
+  local remote="${2:-$(cat "$hook_tmp/base-sha")}"
+  printf 'refs/heads/main %s refs/heads/main %s\n' "$(cat "$hook_tmp/$1")" "$remote" \
+    > "$hook_tmp/ref-line"
+  ( cd "$hook_tmp/repo" && "$LEAPFROG_DIR/hooks/pre-push" "${3:-public}" - ) < "$hook_tmp/ref-line" >/dev/null 2>&1
+}
+if ! hook_push clean-sha; then
+  printf 'script/check: pre-push refused a range carrying no session link\n' >&2
+  exit 1
+fi
+if ! hook_push clean-sha "" https://example.invalid/leapfrog.git; then
+  printf 'script/check: pre-push read commits below the tip that the remote names\n' >&2
+  exit 1
+fi
+if ! hook_push clean-sha "$(cat "$hook_tmp/first-sha")"; then
+  printf 'script/check: pre-push read commits that another branch of this remote already has\n' >&2
+  exit 1
+fi
+if hook_push leaky-sha; then
+  printf 'script/check: pre-push let a commit with a Claude session link through\n' >&2
+  exit 1
+fi
+if hook_push long-leaky-sha; then
+  printf 'script/check: pre-push lost the match on a message longer than a pipe buffer\n' >&2
+  exit 1
+fi
+for hook in commit-msg pre-push; do
+  if piped="$(grep -nE '\|[[:space:]]*grep' "$LEAPFROG_DIR/hooks/$hook")"; then
+    printf 'script/check: hooks/%s pipes into grep:\n%s\n' "$hook" "$piped" >&2
+    printf 'grep -q leaves at the first match, the writer then dies of SIGPIPE, and under\n' >&2
+    printf 'pipefail that reads as "no match" — losing exactly the messages it should catch.\n' >&2
+    printf 'Write the message to a file and search the file.\n' >&2
+    exit 1
+  fi
+done
+unknown="$(cat "$hook_tmp/missing-sha")"
+nothing="${unknown//?/0}"
+if hook_push missing-sha; then
+  printf 'script/check: pre-push passed a push whose commits it could not list\n' >&2
+  exit 1
+fi
+if hook_push long-leaky-sha "$unknown"; then
+  printf 'script/check: pre-push let a Claude session link through when the remote tip is unknown here\n' >&2
+  exit 1
+fi
+if hook_push leaky-sha "$nothing"; then
+  printf 'script/check: pre-push let a Claude session link through because another remote has the commit\n' >&2
+  exit 1
+fi
+if ! hook_push clean-sha "$nothing"; then
+  printf 'script/check: pre-push read commits that this remote already has\n' >&2
+  exit 1
+fi
+if ! hook_push clean-tag-sha "$nothing"; then
+  printf 'script/check: pre-push refused a tag carrying no session link\n' >&2
+  exit 1
+fi
+for tag in leaky-tag-sha tag-of-the-leaky-tag-sha; do
+  if hook_push "$tag" "$nothing"; then
+    printf 'script/check: pre-push let %s through, whose tag message carries a session link\n' "$tag" >&2
+    exit 1
+  fi
+done
+if ! hook_push clean-sha "$unknown"; then
+  printf 'script/check: pre-push refused a clean push whose remote tip is unknown here\n' >&2
+  exit 1
+fi
+mkdir "$hook_tmp/leapfrog"
+cp -R "$LEAPFROG_DIR/hooks" "$hook_tmp/leapfrog/hooks"
+if "$hook_tmp/leapfrog/hooks/install" >/dev/null 2>&1; then
+  printf 'script/check: hooks/install claims to work outside a Git checkout\n' >&2
+  exit 1
+fi
+git init -q "$hook_tmp/around"
+mkdir "$hook_tmp/around/leapfrog"
+cp -R "$LEAPFROG_DIR/hooks" "$hook_tmp/around/leapfrog/hooks"
+if "$hook_tmp/around/leapfrog/hooks/install" >/dev/null 2>&1 || [ -e "$hook_tmp/around/.git/hooks/commit-msg" ]; then
+  printf 'script/check: hooks/install took the repository around a copy for its own\n' >&2
+  exit 1
+fi
+git -C "$hook_tmp/repo" worktree add -q "$hook_tmp/worktree" clean-tag
+cp -R "$LEAPFROG_DIR/hooks" "$hook_tmp/worktree/hooks"
+ln -s "$hook_tmp/worktree" "$hook_tmp/link"
+git -C "$hook_tmp/repo" config core.hooksPath "$hook_tmp/elsewhere"
+if "$hook_tmp/link/hooks/install" >/dev/null 2>&1; then
+  printf 'script/check: hooks/install says it installed hooks that Git never runs here\n' >&2
+  exit 1
+fi
+git -C "$hook_tmp/repo" config --unset core.hooksPath
+"$hook_tmp/link/hooks/install" >/dev/null
+for hook in post-commit commit-msg pre-push; do
+  cmp -s "$LEAPFROG_DIR/hooks/$hook" "$hook_tmp/repo/.git/hooks/$hook" && continue
+  printf 'script/check: hooks/install did not install %s from a worktree\n' "$hook" >&2
+  exit 1
+done
+rm -rf -- "${hook_tmp:?}"
 trap - EXIT
 
 python3 - "$LEAPFROG_DIR/theme-gallery/generate_gallery.py" \

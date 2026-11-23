@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+message="$(mktemp)"
+trap 'rm -f -- "${message:?}"' EXIT
+awk '/^[^ ]+ -+ >8 -+$/ { exit } { print }' "$1" > "$message"
+
+if grep -qiE '^[[:space:]]*Claude-Session:|claude\.ai/code/session_' "$message"; then
+  printf 'leapfrog commit-msg: this repository is public, so a Claude session link cannot go in a\n' >&2
+  printf 'commit message. Remove the Claude-Session line and commit again; Co-Authored-By may stay.\n' >&2
+  exit 1
+fi
