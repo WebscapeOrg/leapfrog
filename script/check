@@ -18,6 +18,7 @@ fi
 cargo fmt --manifest-path "$LEAPFROG_DIR/touchbar/Cargo.toml" --check
 cargo clippy --manifest-path "$LEAPFROG_DIR/touchbar/Cargo.toml" --all-targets -- -D warnings
 cargo test --manifest-path "$LEAPFROG_DIR/touchbar/Cargo.toml"
+"$LEAPFROG_DIR/script/check-update"
 
 for script in \
   "$LEAPFROG_DIR/install.sh" \
@@ -28,6 +29,7 @@ for script in \
   "$LEAPFROG_DIR/lock/install" \
   "$LEAPFROG_DIR/system/install" \
   "$LEAPFROG_DIR/system/sleep/install" \
+  "$LEAPFROG_DIR/system/sleep/components" \
   "$LEAPFROG_DIR/system/sleep/leapfrog-sleep" \
   "$LEAPFROG_DIR/system/sleep/thunderbolt-remove-rescan" \
   "$LEAPFROG_DIR/system/sleep/omarchy-pre-refresh-pacman"; do

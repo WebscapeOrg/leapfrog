@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.17 — unreleased
+
+- A failed build leaves the installed programs alone. If activation fails,
+  the installer restores the previous programs and service settings.
+- Both status commands and the sleep installer check the same six files
+  and whether the wake programs can run.
+- The Touch Bar checks sound commands and reads back the volume and mute
+  state. If reading fails, it keeps the last confirmed values.
+
 ## 0.2.16 — unreleased
 
 - The MacBook sleeps again. A closed lid now sleeps on battery and locks on

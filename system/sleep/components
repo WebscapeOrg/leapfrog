@@ -1,0 +1,49 @@
+HOOK_DIR=/usr/lib/systemd/system-sleep
+LIB_DIR=/usr/lib/leapfrog
+HOOKS=(thunderbolt-remove-rescan leapfrog-sleep)
+PANEL_WAKE=leapfrog-touchbar-wake
+LID_RULE=/etc/udev/rules.d/90-leapfrog-lid-recheck.rules
+LID_CONF=/etc/systemd/logind.conf.d/40-leapfrog-lid-sleep.conf
+UPOWER_CONF=/etc/UPower/UPower.conf.d/60-leapfrog-critical-poweroff.conf
+
+sleep_files() {
+  local name path
+  sleep_missing=()
+  sleep_present=0
+  for name in "${HOOKS[@]}"; do
+    check_sleep_part "$HOOK_DIR/$name" executable
+  done
+  check_sleep_part "$LIB_DIR/$PANEL_WAKE" executable
+  for path in "$LID_RULE" "$UPOWER_CONF"; do
+    check_sleep_part "$path" readable
+  done
+  if [[ ${1:-} != before-lid ]]; then
+    check_sleep_part "$LID_CONF" readable
+  fi
+}
+
+check_sleep_part() {
+  local path=$1 mode=$2
+  if [[ -e $path || -L $path ]]; then
+    sleep_present=$((sleep_present + 1))
+  fi
+  if [[ ! -f $path || ! -r $path ]]; then
+    sleep_missing+=("$path is missing or unreadable")
+  elif [[ $mode == executable && ! -x $path ]]; then
+    sleep_missing+=("$path is not executable")
+  fi
+}
+
+sleep_status() {
+  sleep_files
+  if ((sleep_present == 0)); then
+    printf 'Sleep hooks: not installed (system/sleep/README.md)\n'
+  elif ((${#sleep_missing[@]})); then
+    printf 'Sleep hooks: incomplete\n'
+    printf '  %s\n' "${sleep_missing[@]}"
+  elif ! modinfo -k "$(uname -r)" acpi_call >/dev/null 2>&1; then
+    printf 'Sleep hooks: installed, but acpi_call is not built for kernel %s (dkms status)\n' "$(uname -r)"
+  else
+    printf 'Sleep hooks: installed\n'
+  fi
+}

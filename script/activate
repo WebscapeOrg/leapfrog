@@ -1,0 +1,152 @@
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HOME = Path.home()
+BIN = HOME / ".local/bin"
+LIB = HOME / ".local/libexec"
+UNITS = HOME / ".config/systemd/user"
+CONFIG = HOME / ".config/t1bridge"
+STATE = HOME / ".local/share/leapfrog"
+CAMERA = "leapfrog-camera.service"
+OLD = "t1-camera-compat.service"
+BAR = "t1-touchbar.service"
+TOUCH = BIN / "leapfrog-touchbar"
+DESTINATIONS = (TOUCH, BIN / "leapfrog", LIB / "leapfrog-camera-relayd",
+                LIB / "leapfrog-sleep-components", UNITS / CAMERA)
+LEGACY = (UNITS / OLD, LIB / "t1-camera-relayd")
+SELECTION = (CONFIG / "renderer", CONFIG / "renderer.previous")
+
+
+def control(*args):
+    return subprocess.run(["systemctl", "--user", *args], check=True, text=True,
+                          stdout=subprocess.PIPE, timeout=90).stdout.strip()
+
+
+def unit_state(unit):
+    result = control("show", "-p", "LoadState", "-p", "ActiveState", "-p", "UnitFileState", unit)
+    state = dict(line.split("=", 1) for line in result.splitlines())
+    if state["LoadState"] not in ("loaded", "not-found") or state["ActiveState"] not in ("active", "inactive", "failed"):
+        raise RuntimeError(f"Cannot safely update {unit} in its current state")
+    enabled = state.get("UnitFileState", "")
+    if unit != BAR and enabled not in ("", "disabled", "enabled", "enabled-runtime", "static"):
+        raise RuntimeError(f"Cannot safely change {unit} with state {enabled}")
+    return state["ActiveState"] == "active", enabled
+
+
+def replace(source, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+        copy = Path(temp) / "replacement"
+        shutil.copy2(source, copy, follow_symlinks=False)
+        copy.replace(target)
+
+
+def snapshot(folder, paths):
+    copies = {}
+    for path in paths:
+        if path.is_symlink() or path.is_file():
+            backup = folder / path.relative_to(HOME)
+            replace(path, backup)
+            copies[path] = backup
+        elif path.exists():
+            raise RuntimeError(f"Cannot replace {path}")
+        else:
+            copies[path] = None
+    return copies
+
+
+def restore(copies, units, touched):
+    errors = []
+
+    def attempt(task, *args):
+        try:
+            task(*args)
+        except Exception as error:
+            errors.append(str(error))
+
+    if CAMERA in touched:
+        attempt(control, "stop", CAMERA)
+        if units[CAMERA][1] not in ("enabled", "enabled-runtime"):
+            attempt(control, "disable", CAMERA)
+    if BAR in touched:
+        attempt(control, "stop", BAR)
+    for path, backup in copies.items():
+        if backup is None:
+            attempt(path.unlink, True)
+        else:
+            attempt(replace, backup, path)
+    attempt(control, "daemon-reload")
+    for unit in (OLD, CAMERA, BAR):
+        if unit not in touched:
+            continue
+        active, enabled = units[unit]
+        if unit == OLD and enabled.startswith("enabled"):
+            args = ["--runtime"] if enabled == "enabled-runtime" else []
+            attempt(control, "enable", *args, unit)
+        if active:
+            attempt(control, "restart", unit)
+            attempt(control, "is-active", "--quiet", unit)
+    return errors
+
+
+def apply(stage, units, touched):
+    if units[OLD][0] or units[OLD][1].startswith("enabled"):
+        touched.add(OLD)
+        if units[OLD][0]:
+            control("stop", OLD)
+        if units[OLD][1].startswith("enabled"):
+            control("disable", OLD)
+    for path in LEGACY:
+        if path.exists() or path.is_symlink():
+            replace(path, STATE / "retired" / path.name)
+            path.unlink()
+    for path in DESTINATIONS:
+        replace(stage / path.name, path)
+    control("daemon-reload")
+    touched.add(BAR)
+    subprocess.run([TOUCH, "select"], check=True, timeout=90)
+    control("is-active", "--quiet", BAR)
+    touched.add(CAMERA)
+    if not units[CAMERA][1].startswith("enabled"):
+        control("enable", CAMERA)
+    control("restart", CAMERA)
+    control("is-active", "--quiet", CAMERA)
+
+
+def interrupted(number, frame):
+    raise InterruptedError(f"Update interrupted by signal {number}")
+
+
+def activate(stage):
+    units = {unit: unit_state(unit) for unit in (OLD, CAMERA, BAR)}
+    paths = (*DESTINATIONS, *SELECTION, *LEGACY, *(STATE / "retired" / path.name for path in LEGACY))
+    backup = Path(tempfile.mkdtemp(prefix="previous.", dir=STATE))
+    copies = snapshot(backup, paths)
+    touched = set()
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, interrupted)
+    try:
+        apply(stage, units, touched)
+    except BaseException:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, signal.SIG_IGN)
+        errors = restore(copies, units, touched)
+        if errors:
+            print(f"Recovery incomplete. Backups retained in {backup}", *errors, sep="\n", file=sys.stderr)
+        else:
+            print("Previous installation restored.", file=sys.stderr)
+            shutil.rmtree(backup)
+        raise
+    shutil.rmtree(backup)
+
+
+if __name__ == "__main__":
+    try:
+        activate(Path(sys.argv[1]))
+    except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, ValueError) as error:
+        sys.exit(f"Leapfrog update failed. {error}")

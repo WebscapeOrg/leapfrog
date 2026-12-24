@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use crate::theme::Theme;
+use crate::{audio, theme::Theme};
 
 const CURRENT_STATE: &str = ".local/state/omarchy/current";
 const TOUCH_ID_STATE: &str = "/run/t1bridge/touch-id-state.json";
@@ -35,7 +35,7 @@ pub struct VisualState {
 impl VisualState {
     pub fn load(width: u32, height: u32) -> Result<Self> {
         let home = home_dir()?;
-        let snapshot = Snapshot::read(&home);
+        let snapshot = Snapshot::read(&home, (0, false));
         Ok(Self {
             snapshot,
             width,
@@ -44,8 +44,15 @@ impl VisualState {
         })
     }
 
+    pub fn adjust_audio(&mut self, change: audio::Change) {
+        change.apply(&mut self.snapshot.volume, &mut self.snapshot.audio_muted);
+    }
+
     pub fn refresh(&mut self) -> bool {
-        let next_snapshot = Snapshot::read(&self.home);
+        let next_snapshot = Snapshot::read(
+            &self.home,
+            (self.snapshot.volume, self.snapshot.audio_muted),
+        );
         let changed = next_snapshot != self.snapshot;
         self.snapshot = next_snapshot;
         changed
@@ -61,9 +68,9 @@ impl VisualState {
 }
 
 impl Snapshot {
-    fn read(home: &Path) -> Self {
+    fn read(home: &Path, previous: (u8, bool)) -> Self {
         let current = home.join(CURRENT_STATE);
-        let (volume, audio_muted) = read_volume();
+        let (volume, audio_muted) = audio::read().unwrap_or(previous);
         let (playback, media_available) = read_playback();
         Self {
             theme: Theme::load(&current),
@@ -152,24 +159,6 @@ pub fn home_dir() -> Result<PathBuf> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .context("HOME is not an absolute path")
-}
-
-fn read_volume() -> (u8, bool) {
-    let Some(output) = Command::new("wpctl")
-        .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-    else {
-        return (0, false);
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    let volume = text
-        .split_whitespace()
-        .find_map(|part| part.parse::<f32>().ok())
-        .map(|value| (value * 100.0).round().clamp(0.0, 100.0) as u8)
-        .unwrap_or(0);
-    (volume, text.contains("[MUTED]"))
 }
 
 fn read_playback() -> (String, bool) {

@@ -1,3 +1,4 @@
+mod audio;
 mod draw;
 mod state;
 #[allow(dead_code, unused_imports)]
@@ -311,24 +312,9 @@ fn perform_action(action: Action, app: &mut App, client: &mut Client) -> Result<
             }
             app.visual.snapshot.keyboard_backlight = target;
         }
-        Action::ToggleMute => {
-            run_quiet("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
-            app.visual.snapshot.audio_muted = !app.visual.snapshot.audio_muted;
-        }
-        Action::VolumeDown => {
-            run_quiet(
-                "wpctl",
-                &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%-"],
-            );
-            app.visual.snapshot.volume = app.visual.snapshot.volume.saturating_sub(5);
-        }
-        Action::VolumeUp => {
-            run_quiet(
-                "wpctl",
-                &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"],
-            );
-            app.visual.snapshot.volume = app.visual.snapshot.volume.saturating_add(5).min(100);
-        }
+        Action::ToggleMute => app.visual.adjust_audio(audio::Change::Mute),
+        Action::VolumeDown => app.visual.adjust_audio(audio::Change::Quieter),
+        Action::VolumeUp => app.visual.adjust_audio(audio::Change::Louder),
         Action::PrintScreen => {
             // The renderer's boot-time environment never has WAYLAND_DISPLAY,
             // so the screenshot flow is exec'd by Hyprland itself — the same

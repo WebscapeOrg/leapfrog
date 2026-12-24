@@ -28,7 +28,7 @@ parts built around them:
 ## Install the user-owned parts
 
 The upstream T1Bridge, T1Bridge DKMS, T1Bridge-enabled fprintd/libfprint,
-v4l2loopback, GStreamer, Rust, and standard C build tools must already be
+v4l2loopback, GStreamer, Rust, Python 3, flock, and standard C build tools must already be
 installed. T1Bridge 0.1.7 or later is recommended because it limits a failed
 keybag relay's systemd restart rate. Then run:
 
@@ -36,9 +36,12 @@ keybag relay's systemd restart rate. Then run:
 ./install.sh
 ```
 
-The installer builds and selects `leapfrog-touchbar`, builds the patched camera
-relay from a pinned upstream revision, enables `leapfrog-camera.service`, and
-installs the `leapfrog` command. It does not use `sudo`.
+The installer prepares the Touch Bar program, command, sleep checks and
+camera relay in a private folder before replacing any of them. It then
+selects the renderer, enables the camera service and checks both services.
+If activation fails it restores the previous files and service settings.
+If recovery fails it prints the backup location. The lock guard runs
+separately under its existing safety checks. The installer uses no `sudo`.
 
 The root-owned PAM and module files are documented in
 [`system/README.md`](system/README.md). Their installer deliberately leaves a

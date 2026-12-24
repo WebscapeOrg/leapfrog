@@ -13,19 +13,12 @@ set -euo pipefail
 SLEEP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 scratch=""
 trap '[ -n "$scratch" ] && [ -d "$scratch" ] && rm -rf -- "${scratch:?}"' EXIT
-HOOK_DIR=/usr/lib/systemd/system-sleep
-LIB_DIR=/usr/lib/leapfrog
-HOOKS=(thunderbolt-remove-rescan leapfrog-sleep)
-PANEL_WAKE=leapfrog-touchbar-wake
-LID_RULE=/etc/udev/rules.d/90-leapfrog-lid-recheck.rules
-# After the machine's own 30-macbook-lid.conf, which shuts the MacBook down on a closed lid.
-LID_CONF=/etc/systemd/logind.conf.d/40-leapfrog-lid-sleep.conf
+. "$SLEEP_DIR/components"
 REPO_CONF=/etc/pacman.d/standardagents.conf
 REPO_INCLUDE="Include = $REPO_CONF"
 KEY_FINGERPRINT=35B166F78B063B04DE1E3D913E6C4216EB03D371
 KEY_URL=https://linux.standardagents.ai/arch/standardagents/x86_64/t1bridge-signing-key.asc
 OMARCHY_HOOK=leapfrog-standardagents-repo
-UPOWER_CONF=/etc/UPower/UPower.conf.d/60-leapfrog-critical-poweroff.conf
 BACKUP_DIR="/var/backups/leapfrog/$(date +%Y%m%d-%H%M%S)"
 
 die() {
@@ -127,6 +120,8 @@ install_hooks() {
   # Last, once everything a sleep needs is in place. On the charger a deep sleep ends by itself
   # every few seconds on this MacBook, so a closed lid there keeps it awake and locked; pulling the
   # charger with the lid shut then makes it sleep (90-leapfrog-lid-recheck.rules).
+  sleep_files before-lid
+  ((${#sleep_missing[@]} == 0)) || die "sleep support incomplete: ${sleep_missing[*]}"
   install -d "$(dirname "$LID_CONF")"
   printf '%s\n' \
     '# Leapfrog (system/sleep/install): a closed lid sleeps on battery and locks on the charger.' \
@@ -135,6 +130,8 @@ install_hooks() {
     'HandleLidSwitch=suspend' \
     'HandleLidSwitchExternalPower=lock' > "$LID_CONF"
   chmod 644 "$LID_CONF"
+  sleep_files
+  ((${#sleep_missing[@]} == 0)) || die "sleep support incomplete: ${sleep_missing[*]}"
   systemctl reload systemd-logind
   status
 }
@@ -156,14 +153,9 @@ remove() {
 }
 
 status() {
-  local hook
   say "T1Bridge $(pacman -Q t1bridge 2>/dev/null | awk '{ print $2 }'), repository: $(grep -qxF "$REPO_INCLUDE" /etc/pacman.conf && echo configured || echo 'not configured')"
   say "acpi_call: $(pacman -Q acpi_call-dkms 2>/dev/null || echo 'not installed'), loaded: $(grep -q '^acpi_call ' /proc/modules && echo yes || echo no)"
-  for hook in "${HOOKS[@]}"; do
-    say "$hook: $([ -x "$HOOK_DIR/$hook" ] && echo installed || echo missing)"
-  done
-  say "lid re-check when the charger changes: $([ -f "$LID_RULE" ] && echo installed || echo missing)"
-  say "critical battery: $([ -f "$UPOWER_CONF" ] && echo 'shuts down' || echo "UPower's own choice")"
+  sleep_status
   say "sleep mode: $(cat /sys/power/mem_sleep)"
   say "a closed lid does: $(lid_summary)"
   say "lid setting: $([ -f "$LID_CONF" ] && echo "$LID_CONF" || echo "missing; a closed lid follows the machine's own setting")"
