@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.18 — unreleased
+
+- The camera relay configures once and builds without a missing command
+  warning on machines without Autoconf Archive.
+
 ## 0.2.17 — unreleased
 
 - A failed build leaves the installed programs alone. If activation fails,

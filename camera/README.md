@@ -11,7 +11,8 @@ camera stall or run very slowly after consumers opened it. The Leapfrog patch:
 - clears its decode timestamp; and
 - disables appsink clock synchronization.
 
-`build-relay` applies that patch to upstream `v4l2-relayd` revision
-`d6ec36aae87e765eddef8308f0f58c7b5be95ad7` (release 0.2.0) and builds
-`leapfrog-camera-relayd`. The reconstructed source produces the same relevant
-machine code as the installed working relay.
+`build-relay` applies both patches to upstream `v4l2-relayd` revision
+`d6ec36aae87e765eddef8308f0f58c7b5be95ad7` (release 0.2.0). The configure
+patch checks for the optional debug macro from Autoconf Archive before
+using it. The build runs configure once with the selected compiler flags
+and installs `leapfrog-camera-relayd` at the requested destination.

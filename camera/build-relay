@@ -21,10 +21,11 @@ git -C "$BUILD_DIR" remote add origin "$UPSTREAM_URL"
 git -C "$BUILD_DIR" fetch -q --depth=1 origin "$UPSTREAM_REV"
 git -C "$BUILD_DIR" checkout -q --detach FETCH_HEAD
 git -C "$BUILD_DIR" apply "$CAMERA_DIR/v4l2-relayd-timestamps.patch"
+git -C "$BUILD_DIR" apply "$CAMERA_DIR/v4l2-relayd-configure.patch"
 
 (
   cd "$BUILD_DIR"
-  ./autogen.sh >/dev/null
+  NOCONFIGURE=1 ./autogen.sh >/dev/null
   ./configure CFLAGS="${CFLAGS:--O2 -pipe}" >/dev/null
   make -j"$(nproc)" >/dev/null
 )

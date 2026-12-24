@@ -1,0 +1,13 @@
+diff --git a/configure.ac b/configure.ac
+index 23a5f93..9e1d3f2 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -47,5 +47,7 @@ AC_SUBST(LT_VERSION_INFO)
+ AC_SUBST(LT_CURRENT_MINUS_AGE)
+
+-AX_CHECK_ENABLE_DEBUG
++m4_ifdef([AX_CHECK_ENABLE_DEBUG], [
++  AX_CHECK_ENABLE_DEBUG
++])
+
+ AC_PROG_CC
