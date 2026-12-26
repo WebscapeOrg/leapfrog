@@ -36,6 +36,30 @@ for script in \
   bash -n "$script"
 done
 
+root_case() {
+  local label="$1" command="$2" fake_home="$3" expected="$4" output
+  output="$(HOME="$fake_home" "$command" gallery 2>&1 || true)"
+  if [ "$output" != "Leapfrog checkout not found at $expected" ]; then
+    printf 'script/check: leapfrog root (%s): expected the command to settle on %s, got: %s\n' \
+      "$label" "$expected" "$output" >&2
+    exit 1
+  fi
+}
+root_tmp="$(mktemp -d)"
+trap 'rm -rf -- "${root_tmp:?}"' EXIT
+mkdir -p "$root_tmp/checkout/bin" "$root_tmp/checkout/system/sleep" "$root_tmp/bin" "$root_tmp/home"
+cp "$LEAPFROG_DIR/bin/leapfrog" "$root_tmp/checkout/bin/leapfrog"
+chmod 755 "$root_tmp/checkout/bin/leapfrog"
+: > "$root_tmp/checkout/system/sleep/install"
+chmod 755 "$root_tmp/checkout/system/sleep/install"
+ln -sfn "$root_tmp/checkout/bin/leapfrog" "$root_tmp/bin/leapfrog-linked"
+root_case "linked onto PATH" "$root_tmp/bin/leapfrog-linked" "$root_tmp/home" "$root_tmp/checkout"
+cp "$LEAPFROG_DIR/bin/leapfrog" "$root_tmp/bin/leapfrog-copied"
+chmod 755 "$root_tmp/bin/leapfrog-copied"
+root_case "copied onto PATH" "$root_tmp/bin/leapfrog-copied" "$root_tmp/home" "$root_tmp/home/code/leapfrog"
+rm -rf -- "${root_tmp:?}"
+trap - EXIT
+
 python3 - "$LEAPFROG_DIR/theme-gallery/generate_gallery.py" \
   "$LEAPFROG_DIR/system/sleep/leapfrog-touchbar-wake" <<'PY'
 from pathlib import Path

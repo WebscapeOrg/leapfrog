@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-LEAPFROG_ROOT="${LEAPFROG_ROOT:-$HOME/code/leapfrog}"
+leapfrog_root_default() {
+  local here
+  here="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)"
+  if [ -x "$here/bin/leapfrog" ] && [ -x "$here/system/sleep/install" ]; then
+    printf '%s\n' "$here"
+  else
+    printf '%s\n' "$HOME/code/leapfrog"
+  fi
+}
+LEAPFROG_ROOT="${LEAPFROG_ROOT:-$(leapfrog_root_default)}"
 
 unit_state() {
   if [ "$1" = user ]; then
